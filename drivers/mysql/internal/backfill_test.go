@@ -535,18 +535,18 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 			wantReadIndex: "st",
 		},
 		{
-			// a mixed direction key still splits: MySQL ranges on its leading part and sorts the descending one
-			name:       "a primary key with a descending part splits in index order",
+			name:       "a mixed direction key splits on zone alone",
 			statements: orders("zone int, area int, PRIMARY KEY (zone, area DESC)", "n DIV 2, 61 - n"),
-			want:       splitAt("0,60", "11,38", "21,19"),
+			want:       splitAt("0", "11", "22"),
 			wantToSync: 60,
+			wantIndex:  "PRIMARY",
 		},
 		{
-			// a prefix part cannot order the full column, so its boundaries sort, but the chunks still cover the table
-			name:       "a primary key with a prefix part splits in index order",
+			name:       "a prefix index on path splits on tenant alone",
 			statements: orders("tenant int, path varchar(30), PRIMARY KEY (tenant, path(4))", "n DIV 10, CONCAT(LPAD(n, 3, '0'), 'xxxxxxxxxx')"),
-			want:       splitAt("0,001xxxxxxxxxx", "2,022xxxxxxxxxx", "4,043xxxxxxxxxx"),
+			want:       splitAt("0", "3", "6"),
 			wantToSync: 60,
+			wantIndex:  "PRIMARY",
 		},
 		{
 			name:       "a unique key out of name order walks in index order",
@@ -1037,6 +1037,45 @@ func TestMySQLChunkIterator(t *testing.T) {
 			if tc.wantValues != nil {
 				require.Equal(t, tc.wantValues, gotValues)
 			}
+		})
+	}
+}
+
+func TestMySQLPlanChunksOrderablePrefix(t *testing.T) {
+	// Use index order rather than the alphabetical order returned by chunkKey.
+	columns := []string{"zone", "area", "path"}
+	tests := []struct {
+		name         string
+		directions   [3]string
+		prefixColumn string
+		want         []string
+	}{
+		{"ascending", [3]string{"A", "A", "A"}, "", columns},
+		{"backward scan", [3]string{"D", "D", "D"}, "", columns},
+		{"direction changes twice", [3]string{"A", "D", "A"}, "", []string{"zone"}},
+		{"descending then ascending", [3]string{"D", "D", "A"}, "", []string{"zone", "area"}},
+		{"partial final column", [3]string{"A", "A", "A"}, "path", []string{"zone", "area"}},
+		{"partial column before direction change", [3]string{"A", "A", "D"}, "area", []string{"zone"}},
+		{"direction change before partial column", [3]string{"D", "A", "A"}, "path", []string{"zone"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer db.Close()
+			rows := sqlmock.NewRows([]string{"INDEX_NAME", "COLUMN_NAME", "PREFIX", "COLLATION"})
+			for i, column := range columns {
+				rows.AddRow("PRIMARY", column, column == tc.prefixColumn, tc.directions[i])
+			}
+			mock.ExpectQuery(regexp.QuoteMeta(jdbc.MySQLIndexColumnsQuery())).
+				WithArgs("shop", "orders").WillReturnRows(rows)
+
+			m := &MySQL{client: sqlx.NewDb(db, "sqlmock")}
+			stream := types.NewStream("orders", "shop", nil).WithPrimaryKey(columns...).Wrap(0)
+			plan, err := m.planChunks(t.Context(), stream, chunkKey(stream))
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, plan.Columns)
+			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
 }
