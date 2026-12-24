@@ -1052,6 +1052,7 @@ func TestMySQLPlanChunksOrderablePrefix(t *testing.T) {
 	}{
 		{"ascending", [3]string{"A", "A", "A"}, "", columns},
 		{"backward scan", [3]string{"D", "D", "D"}, "", columns},
+		{"partial first column keeps the full key", [3]string{"A", "A", "A"}, "zone", columns},
 		{"direction changes twice", [3]string{"A", "D", "A"}, "", []string{"zone"}},
 		{"descending then ascending", [3]string{"D", "D", "A"}, "", []string{"zone", "area"}},
 		{"partial final column", [3]string{"A", "A", "A"}, "path", []string{"zone", "area"}},
